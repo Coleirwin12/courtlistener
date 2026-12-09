@@ -46,6 +46,7 @@ from cl.corpus_importer.state.merger import (
     RelatedParams,
     Scrape,
     WithStrategy,
+    overwrite_if_nonblank,
     overwrite_if_present,
 )
 from cl.corpus_importer.state.new_york.nycourts_gov import (
@@ -365,11 +366,6 @@ def _entry_party_id(entry: NYCoDocketEntry, docket: Docket) -> int | None:
     return matched[0] if by_role is None else by_role
 
 
-def _keep_party_name(scrape: str | None, db: str | None) -> str:
-    """Merge strategy that keeps the party name an earlier scrape recorded when this one read none, rather than blanking it."""
-    return scrape or db or ""
-
-
 class NYCoADocketEntryMerger[ParamType](
     Merger[NYCoDocketEntry, RelatedParams[ParamType], NYCoADocketEntry]
 ):
@@ -409,7 +405,7 @@ class NYCoADocketEntryMerger[ParamType](
     # on a filing by a party with no attorney of record it is the only record
     # of who filed.
     party_name: str = WithStrategy(
-        Scrape(NYCoDocketEntry).party, _keep_party_name
+        Scrape(NYCoDocketEntry).party, overwrite_if_nonblank
     )
     # Court-PASS lists every file it has for a case, so a file that is gone
     # from the list -- or that it has stopped serving -- is gone from the

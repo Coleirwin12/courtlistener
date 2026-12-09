@@ -26,7 +26,9 @@ from .specifications import (
     WithStrategy,
 )
 from .strategy import (
+    keep_latest,
     overwrite,
+    overwrite_if_nonblank,
     overwrite_if_present,
 )
 
@@ -50,6 +52,8 @@ __all__ = [
     "Update",
     "WithStrategy",
     "auto_now_fields",
+    "keep_latest",
     "overwrite",
+    "overwrite_if_nonblank",
     "overwrite_if_present",
 ]

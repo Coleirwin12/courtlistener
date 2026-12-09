@@ -71,7 +71,11 @@ from cl.corpus_importer.state.merger import (
     WithStrategy,
 )
 from cl.corpus_importer.state.merger.lookup import RelationLookup
-from cl.corpus_importer.state.merger.strategy import overwrite_if_present
+from cl.corpus_importer.state.merger.strategy import (
+    keep_latest,
+    overwrite_if_nonblank,
+    overwrite_if_present,
+)
 from cl.corpus_importer.state.utils import date_last_filing
 from cl.people_db.models import Attorney, Party, PartyType
 from cl.recap.mergers import find_docket_object_query
@@ -91,6 +95,7 @@ logger = logging.getLogger(__name__)
 
 
 def _none_to_empty_str(v: str | None) -> str:
+    """Store missing scraped text as empty text, for non-null text columns."""
     return v or ""
 
 
@@ -103,6 +108,7 @@ class CASCScrapeOCI(BaseModel):
 
 
 def _attorney_contact(representative: CAScrapeRepresentative) -> str:
+    """The representative's firm and address, one per line, omitting whichever California doesn't list."""
     return "\n".join(
         part for part in (representative.firm, representative.address) if part
     )
@@ -151,12 +157,14 @@ class CAPartyTypeMerger(PartyTypeMerger[CAScrapeParty, RelatedParams[None]]):
 
 
 def _document_type(document_type: CaBriefDocumentType | None) -> int:
+    """The stored document type for a scraped one, or `UNKNOWN` when the scrape couldn't classify it."""
     if document_type is None:
         return CADocumentType.UNKNOWN
     return CADocumentType(document_type.code)
 
 
 def _file_name(url: str) -> str:
+    """The last path segment of a document's URL. Empty for a document with no URL."""
     return PurePosixPath(urlparse(url).path).name
 
 
@@ -239,6 +247,7 @@ class CADocumentMerger(
 
 
 def _submitted_by_name(entry: CAScrapeDocketEntry) -> str:
+    """The names of every party that filed the entry, separated by semicolons."""
     return "; ".join(party.name for party in entry.filed_by if party.name)
 
 
@@ -254,9 +263,11 @@ class CADocketEntryMerger(
 ):
     """Merger for California docket entries."""
 
+    # California's briefs table describes a brief only by its type, so the
+    # filers tell apart briefs of one type filed on the same day.
     config: ClassVar[MergerConfig[CaliforniaDocketEntry]] = MergerConfig(
         model=CaliforniaDocketEntry,
-        key=("date_filed", "description", "brief"),
+        key=("date_filed", "description", "brief", "submitted_by_name"),
     )
 
     date_filed: date | None = Scrape(CAScrapeDocketEntry).date_filed
@@ -327,6 +338,7 @@ class CASCOriginatingCourtInformationMerger(
 
 
 def _find_court_id(name: str | None) -> str | None:
+    """The CourtListener ID of the court with this name. `None`, with an error logged, when courts-db finds no court or several."""
     if name is None:
         return None
     matches = courts_db.find_court_ids_by_name(
@@ -366,6 +378,7 @@ class CASCTrialCourtDataMerger(
 
 
 def _docket_number_core(docket_number: str | None, court_id: str) -> str:
+    """The core of a docket number in a California court. Empty when the number isn't one the court uses."""
     return make_docket_number_core(
         docket_number or "", court_id=CACourtID(court_id)
     )
@@ -381,11 +394,17 @@ class BaseCADocketMerger[DocketT: BaseCAScrapeDocket](
         Scrape(BaseCAScrapeDocket).docket_number,
         Scrape(BaseCAScrapeDocket).court_id,
     )
-    date_filed: date | None = Scrape(BaseCAScrapeDocket).date_filed
-    date_last_filing: date | None = Fn(date_last_filing)(
-        Scrape(BaseCAScrapeDocket)
+    # The Supreme Court's brief listing carries only part of a docket, so a
+    # value it lacks keeps the one a full docket scrape stored.
+    date_filed: date | None = WithStrategy(
+        Scrape(BaseCAScrapeDocket).date_filed, overwrite_if_present
     )
-    date_argued: date | None = Scrape(BaseCAScrapeDocket).date_argued
+    date_last_filing: date | None = WithStrategy(
+        Fn(date_last_filing)(Scrape(BaseCAScrapeDocket)), keep_latest
+    )
+    date_argued: date | None = WithStrategy(
+        Scrape(BaseCAScrapeDocket).date_argued, overwrite_if_present
+    )
     # TODO: Dispositions, citation, and cross-referenced cases
 
     parties: Sequence[Party] = PartyRelation(
@@ -497,6 +516,7 @@ def _lead[T: CaAppTrialCourtRef | CaAppCoaCaseLink](
 def _sc_tcd(
     docket: CAScrapeSCDocket,
 ) -> CaAppTrialCourtRef | None:
+    """The lead trial court case a Supreme Court docket lists, if it lists any."""
     if (lower_court_info := docket.lower_court_info) is None:
         return None
 
@@ -511,6 +531,7 @@ def _sc_tcd(
 def _sc_oci(
     docket: CAScrapeSCDocket,
 ) -> CASCScrapeOCI | None:
+    """The lead Court of Appeal case a Supreme Court docket lists, with the Court of Appeal's disposition, if it lists any."""
     if (lower_court_info := docket.lower_court_info) is None:
         return None
 
@@ -533,7 +554,10 @@ def _sc_oci(
 class CASCDocketMerger(BaseCADocketMerger[CAScrapeSCDocket]):
     """Merging definition for CA SC dockets."""
 
-    cause: str = Fn(_none_to_empty_str)(Scrape(CAScrapeSCDocket).issues)
+    cause: str = WithStrategy(
+        Fn(_none_to_empty_str)(Scrape(CAScrapeSCDocket).issues),
+        overwrite_if_nonblank,
+    )
     trialcourtdata: TrialCourtData = OneToOneRelation(
         CASCTrialCourtDataMerger,
         Fn(_sc_tcd)(Scrape(CAScrapeSCDocket)),
