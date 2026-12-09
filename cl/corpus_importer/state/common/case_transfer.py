@@ -32,6 +32,7 @@ from cl.corpus_importer.state.merger import (
     RelatedParams,
     Scrape,
 )
+from cl.corpus_importer.state.utils import MergeResult
 from cl.search.models import CaseTransfer, Docket
 
 logger = logging.getLogger(__name__)
@@ -55,14 +56,6 @@ def inbound_transfers[TransferType: DocketTransfer](
     Returns:
         The transfers to merge.
     """
-    if docket_data.transfers and docket_data.date_filed is None:
-        # A transfer's date is its destination docket's filing date.
-        logger.warning(
-            "Skipping CaseTransfers for docket %s: docket has no filing date",
-            docket_data.docket_number,
-        )
-        return []
-
     transfers = []
     for transfer in docket_data.transfers:
         if transfer.direction is not TransferDirection.INBOUND:
@@ -155,11 +148,25 @@ class CaseTransferMerger[
 
         Prefer a partial transfer missing its destination docket FK so the FK
         can be filled in (see `update`); otherwise match a transfer
-        already attached to the parent docket.
+        already attached to the parent docket. A transfer is skipped without
+        recording a failure when the merged parent docket has no filing date.
 
         Returns:
             The state resolving the candidate transfers.
         """
+        if self.transfer_date is None:
+            # The date comes from the merged parent rather than the scrape, so
+            # a scrape missing its filing date still merges its transfers when
+            # the stored docket has one.
+            logger.warning(
+                "Skipping CaseTransfer for docket %s: docket has no filing date",
+                self.destination_docket_number,
+            )
+            return state.failed(
+                "Destination docket has no filing date",
+                MergeResult.unnecessary(),
+            )
+
         # `super().lookup()` can't be used here. For a related merger
         # `self.manager` is the parent docket's reverse FK manager, so it would
         # constrain the lookup to `destination_docket = parent` and hide the
