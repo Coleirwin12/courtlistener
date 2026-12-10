@@ -23,7 +23,6 @@ from juriscraper.state.new_york.nycourts_gov.vocabularies import (
     IssueCategory,
 )
 
-from cl.corpus_importer.state.ledger import PARTS as LEDGER_PARTS
 from cl.corpus_importer.state.loader import (
     ExtractionReport,
     LoadPhase,
@@ -32,8 +31,8 @@ from cl.corpus_importer.state.loader import (
 from cl.corpus_importer.state.new_york.loader import NYCoACourtPassLoader
 from cl.corpus_importer.state.new_york.storage import PRIVATE_PREFIX
 from cl.corpus_importer.state.storage import PublishOutcome
+from cl.corpus_importer.state.tests import RunKeyTestCase
 from cl.corpus_importer.state.utils import FileTally
-from cl.lib.redis_utils import get_redis_interface
 from cl.people_db.models import Party
 from cl.search.factories import CourtFactory
 from cl.search.models import Docket
@@ -43,7 +42,6 @@ from cl.search.state.new_york.models import (
     NYCoADocument,
 )
 from cl.search.state.new_york.vocabularies import UNASSIGNED, UNKNOWN
-from cl.tests.cases import TestCase
 
 DOCKET_NUMBER = "APL-2024-00177"
 DOCKET_NUMBER_CORE = "apl202400177"
@@ -180,7 +178,7 @@ FILE = {
 }
 
 
-class NYCoALoaderTest(TestCase):
+class NYCoALoaderTest(RunKeyTestCase):
     """Tests for turning a Court-PASS run database into merged dockets.
 
     Stands in for S3 as well as for the extraction queue: each merge is
@@ -198,6 +196,7 @@ class NYCoALoaderTest(TestCase):
         cls.ny = CourtFactory.create(id="ny")
 
     def setUp(self) -> None:
+        super().setUp()
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.database = Path(self.directory.name) / "run.db"
@@ -206,10 +205,6 @@ class NYCoALoaderTest(TestCase):
         self.addCleanup(extraction.stop)
         self.publish_outcome = PublishOutcome.PUBLISHED
         self.stub_storage()
-        self.key = f"state_scrape_load:test:{self.id()}"
-        self.redis = get_redis_interface("CACHE")
-        self.clear_run_keys()
-        self.addCleanup(self.clear_run_keys)
 
     def stub_storage(self) -> None:
         """Keep the file moves each merge is followed by off the network."""
@@ -230,13 +225,6 @@ class NYCoALoaderTest(TestCase):
             patcher = patch(target, double)
             patcher.start()
             self.addCleanup(patcher.stop)
-
-    def clear_run_keys(self) -> None:
-        """Take away the run's checkpoint and every part of its ledger."""
-        self.redis.delete(
-            self.key,
-            *(f"{self.key}:{part}" for part in LEDGER_PARTS),
-        )
 
     def loader(self, **kwargs: Any) -> NYCoACourtPassLoader:
         """A loader over the test run, keeping a ledger so that its report is filled in from what the merges actually did.

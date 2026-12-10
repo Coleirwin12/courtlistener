@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, ClassVar
 from unittest.mock import MagicMock, Mock, call, patch
+from uuid import uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
@@ -120,29 +121,21 @@ class LoaderScrape(BaseModel):
     case_name: str = ""
 
 
-class LoaderTestCase(TestCase):
-    """A run database in a temporary directory and a loader over it.
+class RunKeyTestCase(TestCase):
+    """A run key in the real Redis that belongs to one run of one test.
 
-    The loader is court-agnostic, so its tests exercise it through a throwaway
-    scrape model and merger rather than through any one state's loader.
-
-    Celery runs eagerly under test, so a load's merges happen inline as it
-    dispatches them and its ledger is full by the time it verifies. The ledger
-    and the checkpoint go to the real Redis, since the point of both is that
-    they outlive the process that wrote them.
+    The ledger and the checkpoint go to the real Redis, since the point of
+    both is that they outlive the process that wrote them. Redis is shared by
+    every test process on the machine, so `run_name` is unique to one
+    execution of one test: anything a test names a run by has to be built
+    from it.
     """
 
-    @classmethod
-    def setUpTestData(cls) -> None:
-        cls.court = CourtFactory.create()
-
     def setUp(self) -> None:
-        self.directory = TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.database = Path(self.directory.name) / "run.db"
-        self.key = f"state_scrape_load:test:{self.id()}"
+        super().setUp()
+        self.run_name = f"{self.id()}-{uuid4().hex}"
+        self.key = f"state_scrape_load:test:{self.run_name}"
         self.redis = get_redis_interface("CACHE")
-        self.clear_run_keys()
         self.addCleanup(self.clear_run_keys)
 
     def clear_run_keys(self, key: str | None = None) -> None:
@@ -154,6 +147,27 @@ class LoaderTestCase(TestCase):
         """
         key = key or self.key
         self.redis.delete(key, *(f"{key}:{part}" for part in LEDGER_PARTS))
+
+
+class LoaderTestCase(RunKeyTestCase):
+    """A run database in a temporary directory and a loader over it.
+
+    The loader is court-agnostic, so its tests exercise it through a throwaway
+    scrape model and merger rather than through any one state's loader.
+
+    Celery runs eagerly under test, so a load's merges happen inline as it
+    dispatches them and its ledger is full by the time it verifies.
+    """
+
+    @classmethod
+    def setUpTestData(cls) -> None:
+        cls.court = CourtFactory.create()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.database = Path(self.directory.name) / "run.db"
 
     def ledger(self) -> LoadLedger:
         """The ledger the test's loads report into."""
@@ -818,9 +832,9 @@ class JKentScrapeLoaderTest(LoaderTestCase):
 
     def test_a_load_given_no_run_key_still_keeps_a_ledger(self) -> None:
         """Every load is worth being able to check up on, whether or not anyone meant to resume it. Does a loader built without a run key key one off the run database and verify itself out of it?"""
-        # The derived key names the run database, and the suite runs in
-        # parallel against one Redis, so this run needs a name of its own.
-        self.database = self.database.with_name(f"{self.id()}.db")
+        # The derived key names the run database, so the database takes the
+        # name that keeps this run's keys apart from every other's.
+        self.database = self.database.with_name(f"{self.run_name}.db")
         _run_database(self.database, [{"docket_number": "A-1"}])
         loader = self.loader(run_key=None)
         self.addCleanup(self.clear_run_keys, loader.run_key)
@@ -2084,9 +2098,9 @@ class JKentScrapeLoaderCheckpointTest(LoaderTestCase):
 
         Does it checkpoint under the key it derived from the run database?
         """
-        # The derived key names the run database, and the suite runs in
-        # parallel against one Redis, so this run needs a name of its own.
-        self.database = self.database.with_name(f"{self.id()}.db")
+        # The derived key names the run database, so the database takes the
+        # name that keeps this run's keys apart from every other's.
+        self.database = self.database.with_name(f"{self.run_name}.db")
         _run_database(
             self.database,
             [{"docket_number": f"A-{n}"} for n in range(5)],
